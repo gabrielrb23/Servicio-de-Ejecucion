@@ -1,4 +1,4 @@
-export type Language = 'cpp' | 'python' | 'javascript';
+export type Language = 'cpp' | 'python' | 'typescript';
 
 export interface RunMessage {
 	type: 'run';
