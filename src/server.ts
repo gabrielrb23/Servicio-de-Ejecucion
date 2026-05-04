@@ -2,8 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import http from 'http';
 import { WebSocketServer } from 'ws';
-import { runContainer } from './dockeRunner';
 import { ClientMessage } from './types';
+import { enqueue, initPool, removeFromQueues } from './containerPool';
 
 const app = express();
 
@@ -19,8 +19,9 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws/execute' });
 
 wss.on('connection', (ws) => {
-	let currentStream: any = null;
-	let currentContainer: any = null;
+	const runtime: {
+		stream?: NodeJS.WritableStream;
+	} = {};
 
 	ws.send(JSON.stringify({
 		type: 'connected',
@@ -32,32 +33,31 @@ wss.on('connection', (ws) => {
 			const message = JSON.parse(raw.toString()) as ClientMessage;
 
 			if (message.type === 'run') {
-				const result = await runContainer(
-					ws,
-					message.language,
-					message.code
-				);
-
-				currentStream = result.stream;
-				currentContainer = result.container;
+				enqueue(message.language, ws, message.code, runtime);
 			}
 
 			if (message.type === 'input') {
-				console.log('INPUT RECIBIDO:', message.data);
 
-				if (currentStream) {
-					const ok = currentStream.write(message.data);
-					console.log('INPUT ENVIADO AL CONTENEDOR:', ok);
+				if (runtime.stream) {
+					runtime.stream.write(message.data)
 				} else {
-					console.log('NO HAY STREAM ACTIVO');
+					ws.send(JSON.stringify({
+						type: 'output',
+						data: '\nTu programa aún está en cola o no está esperando entrada.\n',
+					}));
 				}
 			}
 
 			if (message.type === 'stop') {
-				if (currentContainer) {
-					await currentContainer.kill();
-				}
+				ws.send(JSON.stringify({
+					type: 'output',
+					data: '\nStop todavía no está implementado para contenedores persistentes.\n',
+				}));
 			}
+
+			ws.on('close', async () => {
+				removeFromQueues(ws);
+			});
 
 		} catch (error: any) {
 			ws.send(JSON.stringify({
@@ -66,17 +66,18 @@ wss.on('connection', (ws) => {
 			}));
 		}
 	});
-
-	ws.on('close', async () => {
-		try {
-			if (currentContainer) {
-				await currentContainer.kill();
-			}
-		} catch { }
-	});
 });
 
-server.listen(8081, () => {
-	console.log('Servicio de ejecución escuchando en http://localhost:8081');
-	console.log('WebSocket en ws://localhost:8081/ws/execute');
+async function main() {
+	await initPool();
+
+	server.listen(8081, () => {
+		console.log('Servicio de ejecución escuchando en http://localhost:8081');
+		console.log('WebSocket en ws://localhost:8081/ws/execute');
+	});
+}
+
+main().catch((error) => {
+	console.error('Error iniciando el servicio:', error);
+	process.exit(1);
 });
